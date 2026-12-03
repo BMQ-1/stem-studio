@@ -2,6 +2,8 @@ export interface HealthInfo {
   status: string;
   gpu: string;
   cuda: boolean;
+  mps?: boolean;
+  device?: 'cuda' | 'mps' | 'cpu';
   ffmpeg: boolean;
   cached_models: string[];
 }

@@ -107,24 +107,32 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#111114] border border-white/[0.08] text-[11px]"
             title={
               health
-                ? `GPU: ${health.gpu} | CUDA: ${health.cuda} | FFmpeg: ${health.ffmpeg}`
+                ? `GPU: ${health.gpu} | Device: ${health.device ?? (health.cuda ? 'cuda' : 'cpu')} | FFmpeg: ${health.ffmpeg}`
                 : 'Checking hardware…'
             }
           >
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                health?.cuda ? 'bg-emerald-400' : 'bg-amber-400'
+                health?.cuda
+                  ? 'bg-emerald-400'
+                  : health?.mps
+                    ? 'bg-sky-400'
+                    : 'bg-amber-400'
               }`}
             />
             <Cpu className="w-3 h-3 text-zinc-400 shrink-0" />
             <span className="text-zinc-300 font-medium max-w-[200px] truncate">
               {health ? health.gpu || 'CPU Mode' : 'Connecting…'}
             </span>
-            {health?.cuda && (
+            {health?.cuda ? (
               <span className="text-[10px] text-emerald-400 font-semibold uppercase tracking-wider">
                 CUDA
               </span>
-            )}
+            ) : health?.mps ? (
+              <span className="text-[10px] text-sky-400 font-semibold uppercase tracking-wider">
+                MPS
+              </span>
+            ) : null}
           </div>
         </div>
       </div>

@@ -2,6 +2,8 @@ import asyncio
 import mimetypes
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
@@ -112,8 +114,12 @@ async def api_open_folder(body: OpenFolderRequest):
     if not str(target_dir).startswith(str(allowed_root)) or not target_dir.is_dir():
         raise HTTPException(status_code=404, detail="Folder not found")
 
-    if hasattr(os, "startfile"):
+    if sys.platform == "win32" and hasattr(os, "startfile"):
         os.startfile(str(target_dir))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target_dir)])
+    else:
+        subprocess.Popen(["xdg-open", str(target_dir)])
     return {"opened": True, "path": str(target_dir)}
 
 

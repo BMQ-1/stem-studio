@@ -7,12 +7,12 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&labelColor=0B0D10" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/engines-RoFormer%20%2B%20FFmpeg-22C55E?style=flat-square&labelColor=0B0D10" alt="RoFormer + FFmpeg" />
   <img src="https://img.shields.io/badge/models-169%20Local%20AI-38BDF8?style=flat-square&labelColor=0B0D10" alt="169 Local AI Models" />
-  <img src="https://img.shields.io/badge/platform-Windows%2011-CBD5E1?style=flat-square&labelColor=0B0D10" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/platforms-Win%20%7C%20macOS%20%7C%20Linux-CBD5E1?style=flat-square&labelColor=0B0D10" alt="Windows, macOS, Linux" />
   <img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square&labelColor=0B0D10" alt="MIT License" />
 </p>
 
 <p align="center">
-  A native <strong>Windows 11 Desktop Studio</strong> for local GPU vocal, instrumental, and multi-stem separation.<br/>
+  A cross-platform <strong>Desktop Studio</strong> for local GPU vocal, instrumental, and multi-stem separation on <strong>Windows, macOS, and Linux</strong>.<br/>
   No cloud uploads, no per-minute credits — 169 local AI models, a synchronized Web Audio stem mixer, video-to-karaoke remuxing, and a live A/B Blind Test comparator.
 </p>
 
@@ -97,8 +97,8 @@
       Drop any <code>.mkv</code>, <code>.mp4</code>, or <code>.mov</code> to export 24-bit WAVs, 320 kbps MP3s, and lossless-video remuxed Vocals &amp; Karaoke MP4s with a synced video stage.
     </td>
     <td width="50%" valign="top">
-      <strong>Native Windows 11 Desktop Shell</strong><br/>
-      Embedded FastAPI + Edge WebView2 (<code>pywebview</code>) with dark DWM titlebar, hardware fader icon, native file picker, Explorer integration, and console-free launch.
+      <strong>Native Cross-Platform Desktop Shell</strong><br/>
+      Embedded FastAPI + <code>pywebview</code> (Edge WebView2 on Windows, Cocoa WKWebView on macOS, WebKitGTK on Linux) with CUDA/MPS hardware telemetry, native file picker, and file-manager integration.
     </td>
   </tr>
 </table>
@@ -122,18 +122,20 @@
 ## Quick Start
 
 ### Prerequisites
-- **Windows 11** with **Python 3.11+** (install [CUDA PyTorch](https://pytorch.org/get-started/locally/) first for NVIDIA GPU acceleration)
-- **Node.js 20+** & **npm** (to build the frontend bundle)
-- **FFmpeg** & **FFprobe** available on `PATH`
+- **Python 3.11+** (install [CUDA PyTorch](https://pytorch.org/get-started/locally/) for NVIDIA GPUs on Windows/Linux; Apple Silicon uses PyTorch **MPS** out of the box)
+- **Node.js 20+** &amp; **npm** (to build the frontend bundle)
+- **FFmpeg** &amp; **FFprobe** available on `PATH`
+  - **macOS**: `brew install ffmpeg`
+  - **Ubuntu / Debian**: `sudo apt install ffmpeg python3-gi gir1.2-webkit2-4.1`
 
-### Install & Build
+### Install &amp; Build
 
-```powershell
+```bash
 # 1. Clone the repository
 git clone https://github.com/BMQ-1/stem-studio.git
 cd stem-studio
 
-# 2. Install Python dependencies (preserves your existing CUDA PyTorch build)
+# 2. Install Python dependencies (preserves your existing CUDA/MPS PyTorch build)
 pip install -r requirements.txt
 
 # 3. Build the frontend bundle (served directly by FastAPI & pywebview)
@@ -145,12 +147,22 @@ cd ..
 
 ### Launch
 
+**Windows**
 ```powershell
-# Launch the native Windows 11 desktop app (console-free)
-wscript.exe "Stem Studio.vbs"
+wscript.exe "Stem Studio.vbs"   # Console-free native window
+.\start.ps1                     # Or launch via PowerShell
+```
 
-# Or launch via PowerShell
-.\start.ps1
+**macOS &amp; Linux**
+```bash
+chmod +x start.sh
+./start.sh
+
+# Optional: build a macOS Stem Studio.app bundle
+./packaging/build_macos_app.sh
+
+# Optional: install a Linux desktop menu entry
+./packaging/install_linux_desktop.sh
 ```
 
 <p align="center">
@@ -168,9 +180,14 @@ stem-studio/
 │   ├── compare_engine.py    # Sequential A/B GPU runner, A−B diff synthesis & telemetry
 │   └── waveforms.py         # 200-bar normalized peak generator with disk cache
 ├── desktop/
-│   ├── app.py               # pywebview Edge WebView2 shell, dark titlebar & native JsApi bridge
+│   ├── app.py               # Cross-platform pywebview shell (Edge WebView2 / Cocoa / GTK)
 │   ├── make_icon.py         # Multi-size transparent Hardware Split Fader .ico/.png generator
-│   └── stem_studio.ico      # Windows 11 multi-resolution icon (16..256 px)
+│   ├── stem_studio.ico      # Windows multi-resolution icon (16..256 px)
+│   └── stem_studio.png      # macOS & Linux 512x512 transparent icon
+├── packaging/
+│   ├── build_macos_app.sh   # Generates macOS Stem Studio.app bundle & .icns
+│   ├── install_linux_desktop.sh # Installs Linux XDG .desktop launcher
+│   └── stem-studio.desktop  # Linux desktop entry template
 ├── frontend/
 │   ├── public/              # favicon.svg & icon.png
 │   └── src/
@@ -178,7 +195,8 @@ stem-studio/
 │       └── hooks/           # useStemAudioEngine, useCompareAudioEngine, useWebSocket
 ├── docs/media/              # SVG hero banner, section dividers & showcase screenshots
 ├── Stem Studio.vbs          # Console-free Windows launcher
-├── start.ps1                # PowerShell launcher
+├── start.ps1                # Windows PowerShell launcher
+├── start.sh                 # macOS & Linux launcher
 └── requirements.txt         # Python runtime dependencies
 ```
 

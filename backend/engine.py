@@ -111,12 +111,24 @@ def get_cached_models() -> list[str]:
 
 def get_health_info() -> dict[str, Any]:
     cuda = bool(torch.cuda.is_available())
-    gpu = torch.cuda.get_device_name(0) if cuda else "CPU"
+    mps_backend = getattr(torch.backends, "mps", None)
+    mps = bool(mps_backend is not None and mps_backend.is_available())
+    if cuda:
+        gpu = torch.cuda.get_device_name(0)
+        device = "cuda"
+    elif mps:
+        gpu = "Apple Silicon (MPS)"
+        device = "mps"
+    else:
+        gpu = "CPU"
+        device = "cpu"
     ffmpeg_ok = bool(shutil.which("ffmpeg"))
     return {
         "status": "ok",
         "gpu": gpu,
         "cuda": cuda,
+        "mps": mps,
+        "device": device,
         "ffmpeg": ffmpeg_ok,
         "cached_models": get_cached_models(),
     }
@@ -207,12 +219,13 @@ def _run_audio_separator_stems(
         str(out_dir),
         "--output_format",
         "WAV",
-        "--use_autocast",
         "--mdxc_batch_size",
         "1",
         "--mdxc_overlap",
         "4",
     ]
+    if torch.cuda.is_available():
+        cmd.append("--use_autocast")
     _run_cmd(cmd)
     return _find_separated_stems(out_dir)
 

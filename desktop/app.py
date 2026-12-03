@@ -1,10 +1,11 @@
-"""Native Windows 11 desktop shell for Stem Studio using pywebview (Edge WebView2)."""
+"""Native cross-platform desktop shell for Stem Studio using pywebview (Windows, macOS, Linux)."""
 
 from __future__ import annotations
 
 import ctypes
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -21,7 +22,7 @@ if sys.stderr is None:
 
 DESKTOP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = DESKTOP_DIR.parent
-ICON_PATH = DESKTOP_DIR / "stem_studio.ico"
+ICON_PATH = DESKTOP_DIR / ("stem_studio.ico" if sys.platform == "win32" else "stem_studio.png")
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -178,13 +179,18 @@ class JsApi:
             resolved = resolved.parent
         if not resolved.exists():
             return False
-        os.startfile(str(resolved))
+        if sys.platform == "win32" and hasattr(os, "startfile"):
+            os.startfile(str(resolved))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(resolved)])
+        else:
+            subprocess.Popen(["xdg-open", str(resolved)])
         return True
 
     def get_app_info(self) -> dict[str, Any]:
         return {
             "desktop": True,
-            "platform": "windows",
+            "platform": sys.platform,
             "version": "1.0.0",
         }
 
@@ -213,8 +219,15 @@ def main() -> int:
     window.events.shown += on_shown
 
     icon_arg = str(ICON_PATH) if ICON_PATH.exists() else None
+    gui_backend = (
+        "edgechromium"
+        if sys.platform == "win32"
+        else "cocoa"
+        if sys.platform == "darwin"
+        else None
+    )
     webview.start(
-        gui="edgechromium",
+        gui=gui_backend,
         icon=icon_arg,
     )
     return 0

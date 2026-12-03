@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Stem Studio
+Comment=Local GPU audio separation studio with 169 AI models and A/B comparator
+Exec=sh -c "cd '__ROOT_DIR__' && ./start.sh"
+Icon=__ROOT_DIR__/desktop/stem_studio.png
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+StartupWMClass=Stem Studio

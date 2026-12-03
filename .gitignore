@@ -20,8 +20,9 @@ comparisons/
 *.mkv
 *.flac
 
-# Machine-specific Windows shortcut
+# Machine-specific Windows shortcut & macOS app bundle
 *.lnk
+Stem Studio.app/
 
 # OS / Editor
 .DS_Store
