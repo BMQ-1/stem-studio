@@ -1,0 +1,10 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+websockets>=12.0
+soundfile>=0.12.1
+numpy>=1.26.0
+audio-separator>=0.49.0
+pywebview>=5.0.0
+pystray>=0.19.5
+pillow>=10.0.0
