@@ -30,15 +30,18 @@ import {
 } from '../hooks/useCompareAudioEngine';
 import type {
   ComparisonItem,
+  Job,
   MetricScores,
   ModelInfo,
   StressMode,
 } from '../types';
 import { formatBytes } from '../utils/format';
+import { ShootoutView } from './ShootoutView';
 import { WaveformScrubber } from './WaveformScrubber';
 
 interface CompareViewProps {
   models: ModelInfo[];
+  jobs: Job[];
   modelAFilename: string;
   modelBFilename: string;
   onChangeModelA: (filename: string) => void;
@@ -192,7 +195,7 @@ const ModelPicker: React.FC<ModelPickerProps> = ({
               autoFocus
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search 169 models…"
+              placeholder={`Search ${models.length} models…`}
               className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#09090B] border border-white/[0.08] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400/50"
             />
           </div>
@@ -248,6 +251,7 @@ const ModelPicker: React.FC<ModelPickerProps> = ({
 
 export const CompareView: React.FC<CompareViewProps> = ({
   models,
+  jobs,
   modelAFilename,
   modelBFilename,
   onChangeModelA,
@@ -260,8 +264,10 @@ export const CompareView: React.FC<CompareViewProps> = ({
   stressMode,
   onToast,
 }) => {
+  const [compareMode, setCompareMode] = useState<'ab' | 'shootout'>('ab');
   const [clipSeconds, setClipSeconds] = useState<number>(30);
   const [isStarting, setIsStarting] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [activeCompId, setActiveCompId] = useState<string | null>(
     comparisons[0]?.id ?? null
   );
@@ -520,6 +526,48 @@ export const CompareView: React.FC<CompareViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Mode Switcher: A/B Blind Test vs Multi-Model Shootout */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 rounded-xl bg-[#111114] border border-white/[0.08]">
+          <button
+            type="button"
+            onClick={() => setCompareMode('ab')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              compareMode === 'ab'
+                ? 'bg-sky-500/20 text-sky-200 border border-sky-400/30'
+                : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+            }`}
+          >
+            A/B Blind Test (2 Models)
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompareMode('shootout')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              compareMode === 'shootout'
+                ? 'bg-sky-500/20 text-sky-200 border border-sky-400/30'
+                : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+            }`}
+          >
+            Multi-Model Shootout (2–12 Models)
+          </button>
+        </div>
+        <span className="text-[11px] text-zinc-500">
+          {compareMode === 'shootout'
+            ? 'Test up to 12 models on one video/audio clip & hot-swap with keys 1–9'
+            : 'Head-to-head blind test with A−B difference stem analysis'}
+        </span>
+      </div>
+
+      {compareMode === 'shootout' ? (
+        <ShootoutView
+          models={models}
+          jobs={jobs}
+          onUseModelInStudio={onUseWinnerInStudio}
+          onNotify={onToast}
+        />
+      ) : (
+        <>
       {/* 1. Model A vs Model B Selector Bar */}
       <section className="rounded-xl bg-[#111114] border border-white/[0.08] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -761,10 +809,32 @@ export const CompareView: React.FC<CompareViewProps> = ({
             type="button"
             disabled={isStarting || !modelA || !modelB}
             onClick={() => fileInputRef.current?.click()}
-            className="btn-tactile flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#09090B] border border-dashed border-white/[0.16] hover:border-white/[0.28] text-xs font-medium text-zinc-200 disabled:opacity-45"
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              setIsDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setIsDragOver(false);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsDragOver(false);
+              if (isStarting || !modelA || !modelB) return;
+              const f = e.dataTransfer.files?.[0];
+              if (f) void startComparison({ file: f });
+            }}
+            className={`btn-tactile flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#09090B] border border-dashed text-xs font-medium text-zinc-200 disabled:opacity-45 transition-colors ${
+              isDragOver
+                ? 'border-sky-400/70 bg-sky-500/[0.06]'
+                : 'border-white/[0.16] hover:border-white/[0.28]'
+            }`}
           >
             <Upload className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Or choose a local audio / video file to compare</span>
+            <span>Or drop / choose a local audio / video file to compare</span>
           </button>
         </div>
 
@@ -1099,6 +1169,8 @@ export const CompareView: React.FC<CompareViewProps> = ({
             </div>
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

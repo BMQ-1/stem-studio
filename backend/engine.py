@@ -1,10 +1,13 @@
 import asyncio
+import gc
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -134,13 +137,26 @@ def get_health_info() -> dict[str, Any]:
     }
 
 
+def _audio_separator_exe() -> str:
+    sibling = Path(sys.executable).with_name(
+        "audio-separator.exe" if sys.platform == "win32" else "audio-separator"
+    )
+    if sibling.is_file():
+        return str(sibling)
+    return shutil.which("audio-separator") or "audio-separator"
+
+
 def _run_cmd(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     proc = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        **kwargs,
     )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
@@ -203,30 +219,77 @@ def _find_separated_pair(out_dir: Path) -> tuple[Path, Path]:
     return vocals_path, inst_path
 
 
+def _peak_safe(audio: np.ndarray, ceiling: float = 0.988) -> np.ndarray:
+    """Scale audio only if peaks exceed ceiling to prevent hard digital clipping."""
+    if audio.size == 0:
+        return audio
+    peak = float(np.max(np.abs(audio)))
+    if peak > ceiling:
+        return (audio * (ceiling / peak)).astype(np.float32, copy=False)
+    return audio
+
+
 def _run_audio_separator_stems(
     input_wav: Path, model_filename: str, out_dir: Path
 ) -> dict[str, Path]:
+    from audio_separator.separator import Separator
+
     out_dir.mkdir(parents=True, exist_ok=True)
     model_dir = get_model_dir()
-    cmd = [
-        "audio-separator",
-        str(input_wav),
-        "--model_filename",
-        model_filename,
-        "--model_file_dir",
-        str(model_dir),
-        "--output_dir",
-        str(out_dir),
-        "--output_format",
-        "WAV",
-        "--mdxc_batch_size",
-        "1",
-        "--mdxc_overlap",
-        "4",
-    ]
-    if torch.cuda.is_available():
-        cmd.append("--use_autocast")
-    _run_cmd(cmd)
+    use_cuda = torch.cuda.is_available()
+
+    def _run_in_process(batch_size: int) -> None:
+        sep = Separator(
+            model_file_dir=str(model_dir),
+            output_dir=str(out_dir),
+            output_format="WAV",
+            sample_rate=48000,
+            use_autocast=use_cuda,
+            mdx_params={
+                "hop_length": 1024,
+                "segment_size": 256,
+                "overlap": 0.25,
+                "batch_size": batch_size,
+                "enable_denoise": False,
+            },
+            vr_params={
+                "batch_size": batch_size,
+                "window_size": 512,
+                "aggression": 5,
+                "enable_tta": False,
+                "enable_post_process": False,
+                "post_process_threshold": 0.2,
+                "high_end_process": False,
+            },
+            mdxc_params={
+                "segment_size": 256,
+                "override_model_segment_size": False,
+                "batch_size": batch_size,
+                "overlap": 4,
+                "pitch_shift": 0,
+            },
+        )
+        sep.load_model(model_filename=model_filename)
+        sep.separate(str(input_wav))
+        del sep
+        gc.collect()
+        if use_cuda:
+            torch.cuda.empty_cache()
+
+    batch = 4 if use_cuda else 1
+    try:
+        _run_in_process(batch)
+    except RuntimeError as exc:
+        if batch > 1 and "out of memory" in str(exc).lower():
+            gc.collect()
+            if use_cuda:
+                torch.cuda.empty_cache()
+            for f in out_dir.glob("*.wav"):
+                f.unlink(missing_ok=True)
+            _run_in_process(1)
+        else:
+            raise
+
     return _find_separated_stems(out_dir)
 
 
@@ -241,10 +304,11 @@ class JobManager:
     def __init__(self) -> None:
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        self.jobs: dict[str, dict[str, Any]] = {
-            "demo-mowgli": dict(DEMO_MOWGLI_JOB)
-        }
+        self.jobs: dict[str, dict[str, Any]] = {}
+        if MOWGLI_DIR.is_dir():
+            self.jobs["demo-mowgli"] = dict(DEMO_MOWGLI_JOB)
         self.subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._load_persisted_jobs()
 
     def _load_persisted_jobs(self) -> None:
@@ -256,6 +320,13 @@ class JobManager:
                 try:
                     data = json.loads(meta_file.read_text(encoding="utf-8"))
                     if isinstance(data, dict) and "id" in data:
+                        if data.get("status") not in ("done", "error"):
+                            data["status"] = "error"
+                            data["stage_label"] = "Interrupted when app closed"
+                            meta_file.write_text(
+                                json.dumps(data, ensure_ascii=False, indent=2),
+                                encoding="utf-8",
+                            )
                         self.jobs[data["id"]] = data
                 except Exception:
                     pass
@@ -272,9 +343,11 @@ class JobManager:
         )
 
     def list_jobs(self) -> list[dict[str, Any]]:
-        # Keep demo-mowgli first, then newest/other jobs
+        # Keep demo-mowgli first when present, then newest/other jobs
         others = [j for jid, j in self.jobs.items() if jid != "demo-mowgli"]
-        return [self.jobs["demo-mowgli"], *reversed(others)]
+        if "demo-mowgli" in self.jobs:
+            return [self.jobs["demo-mowgli"], *reversed(others)]
+        return list(reversed(others))
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         return self.jobs.get(job_id)
@@ -349,12 +422,39 @@ class JobManager:
         self.jobs[job_id] = job
         self._save_job(job_id)
 
-        asyncio.create_task(
+        task = asyncio.create_task(
             self._run_pipeline(
                 job_id, input_path, preset, export_video, model_filename
             )
         )
+        self._tasks[job_id] = task
+        task.add_done_callback(lambda _t, jid=job_id: self._tasks.pop(jid, None))
         return {"id": job_id, "status": "queued"}
+
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
+        task = self._tasks.pop(job_id, None)
+        if task and not task.done():
+            task.cancel()
+        job = self.jobs.get(job_id)
+        if not job:
+            raise KeyError(f"Job not found: {job_id}")
+        if job.get("status") != "done":
+            await self._update_job(
+                job_id, status="error", stage_label="Cancelled by user"
+            )
+        return {"cancelled": True, "id": job_id}
+
+    async def delete_job(self, job_id: str) -> dict[str, Any]:
+        if job_id == "demo-mowgli":
+            raise ValueError("Cannot delete built-in demo")
+        task = self._tasks.pop(job_id, None)
+        if task and not task.done():
+            task.cancel()
+        self.jobs.pop(job_id, None)
+        job_dir = JOBS_DIR / job_id
+        if job_dir.is_dir():
+            shutil.rmtree(job_dir, ignore_errors=True)
+        return {"deleted": True, "id": job_id}
 
     async def _run_pipeline(
         self,
@@ -365,6 +465,7 @@ class JobManager:
         model_filename: str | None = None,
     ) -> None:
         job_dir = JOBS_DIR / job_id
+        t_start = time.perf_counter()
         try:
             # 1. Extracting
             await self._update_job(
@@ -512,10 +613,9 @@ class JobManager:
                 stems=list(stem_wavs.keys()),
             )
 
-            files: list[str] = []
-            for stem_name, wav_path in stem_wavs.items():
-                files.append(wav_path.name)
-            for stem_name, wav_path in stem_wavs.items():
+            files: list[str] = [wav_path.name for wav_path in stem_wavs.values()]
+
+            async def _encode_mp3(wav_path: Path) -> str:
                 mp3_path = wav_path.with_suffix(".mp3")
                 await asyncio.to_thread(
                     _run_cmd,
@@ -531,7 +631,12 @@ class JobManager:
                         str(mp3_path),
                     ],
                 )
-                files.append(mp3_path.name)
+                return mp3_path.name
+
+            mp3_names = await asyncio.gather(
+                *(_encode_mp3(wav_path) for wav_path in stem_wavs.values())
+            )
+            files.extend(mp3_names)
 
             if has_video and export_video:
                 await self._update_job(
@@ -539,70 +644,60 @@ class JobManager:
                     progress=92,
                     stage_label="Remuxing Vocals & Karaoke MP4...",
                 )
+
+                async def _remux_mp4(wav_path: Path, out_name: str) -> str:
+                    out_mp4 = job_dir / out_name
+                    await asyncio.to_thread(
+                        _run_cmd,
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-i",
+                            str(input_path),
+                            "-i",
+                            str(wav_path),
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
+                            "-c:v",
+                            "copy",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "320k",
+                            "-shortest",
+                            str(out_mp4),
+                        ],
+                    )
+                    return out_name
+
+                remux_tasks = []
                 if "vocals" in stem_wavs:
-                    v_mp4 = job_dir / "vocals_only.mp4"
-                    await asyncio.to_thread(
-                        _run_cmd,
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-i",
-                            str(input_path),
-                            "-i",
-                            str(stem_wavs["vocals"]),
-                            "-map",
-                            "0:v:0",
-                            "-map",
-                            "1:a:0",
-                            "-c:v",
-                            "copy",
-                            "-c:a",
-                            "aac",
-                            "-b:a",
-                            "320k",
-                            "-shortest",
-                            str(v_mp4),
-                        ],
-                    )
-                    files.append("vocals_only.mp4")
+                    remux_tasks.append(_remux_mp4(stem_wavs["vocals"], "vocals_only.mp4"))
                 if "instrumental" in stem_wavs:
-                    m_mp4 = job_dir / "music_only.mp4"
-                    await asyncio.to_thread(
-                        _run_cmd,
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-i",
-                            str(input_path),
-                            "-i",
-                            str(stem_wavs["instrumental"]),
-                            "-map",
-                            "0:v:0",
-                            "-map",
-                            "1:a:0",
-                            "-c:v",
-                            "copy",
-                            "-c:a",
-                            "aac",
-                            "-b:a",
-                            "320k",
-                            "-shortest",
-                            str(m_mp4),
-                        ],
+                    remux_tasks.append(
+                        _remux_mp4(stem_wavs["instrumental"], "music_only.mp4")
                     )
-                    files.append("music_only.mp4")
+                if remux_tasks:
+                    files.extend(await asyncio.gather(*remux_tasks))
 
-            # Pre-compute waveforms for every stem
-            for stem_name, wav_path in stem_wavs.items():
-                await asyncio.to_thread(
-                    get_or_compute_waveform, stem_name, wav_path, job_dir
+            # Pre-compute waveforms concurrently for every stem
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(
+                        get_or_compute_waveform, stem_name, wav_path, job_dir
+                    )
+                    for stem_name, wav_path in stem_wavs.items()
                 )
+            )
 
+            metrics["elapsed_sec"] = round(time.perf_counter() - t_start, 2)
             await self._update_job(
                 job_id,
                 status="done",
                 progress=100,
-                stage_label="Complete",
+                stage_label=f"Complete in {metrics['elapsed_sec']}s",
                 files=files,
                 stems=list(stem_wavs.keys()),
                 has_video=bool(has_video and export_video),
@@ -630,7 +725,7 @@ class JobManager:
                 else f"{stem_name}.wav"
             )
             dst_path = job_dir / out_name
-            sf.write(str(dst_path), np.clip(audio, -1.0, 1.0), sr_val, subtype="PCM_24")
+            sf.write(str(dst_path), _peak_safe(audio), sr_val, subtype="PCM_24")
             out_stems[stem_name] = dst_path
             loaded[stem_name] = audio
 
@@ -678,13 +773,13 @@ class JobManager:
         bs_v, sr = sf.read(str(bs_v_path), dtype="float32", always_2d=True)
         mel_v, _ = sf.read(str(mel_v_path), dtype="float32", always_2d=True)
         n_v = min(len(bs_v), len(mel_v))
-        blend_v = np.clip(0.6 * bs_v[:n_v] + 0.4 * mel_v[:n_v], -1.0, 1.0)
+        blend_v = _peak_safe(0.6 * bs_v[:n_v] + 0.4 * mel_v[:n_v])
         sf.write(str(out_v_path), blend_v, sr, subtype="PCM_24")
 
         bs_i, _ = sf.read(str(bs_i_path), dtype="float32", always_2d=True)
         mel_i, _ = sf.read(str(mel_i_path), dtype="float32", always_2d=True)
         n_i = min(len(bs_i), len(mel_i))
-        blend_i = np.clip(0.6 * bs_i[:n_i] + 0.4 * mel_i[:n_i], -1.0, 1.0)
+        blend_i = _peak_safe(0.6 * bs_i[:n_i] + 0.4 * mel_i[:n_i])
         sf.write(str(out_i_path), blend_i, sr, subtype="PCM_24")
 
         n = min(len(blend_v), len(blend_i))
@@ -699,7 +794,7 @@ class JobManager:
     ) -> dict[str, Any]:
         v, sr = sf.read(str(v_path), dtype="float32", always_2d=True)
         i, _ = sf.read(str(i_path), dtype="float32", always_2d=True)
-        sf.write(str(out_v_path), np.clip(v, -1.0, 1.0), sr, subtype="PCM_24")
-        sf.write(str(out_i_path), np.clip(i, -1.0, 1.0), sr, subtype="PCM_24")
+        sf.write(str(out_v_path), _peak_safe(v), sr, subtype="PCM_24")
+        sf.write(str(out_i_path), _peak_safe(i), sr, subtype="PCM_24")
         n = min(len(v), len(i))
         return self._compute_metrics(v[:n], i[:n], sr)

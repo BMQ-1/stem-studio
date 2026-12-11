@@ -1,4 +1,5 @@
 import asyncio
+import json
 import mimetypes
 import os
 import re
@@ -14,6 +15,7 @@ from pydantic import BaseModel
 from .compare_engine import ComparisonManager
 from .engine import BASE_DIR, JOBS_DIR, PRESETS, JobManager, get_health_info
 from .models_manager import ModelsManager
+from .shootout_engine import ShootoutManager
 from .waveforms import get_or_compute_waveform
 
 app = FastAPI(title="Stem Studio API", version="1.0.0")
@@ -29,6 +31,7 @@ app.add_middleware(
 manager = JobManager()
 models_manager = ModelsManager()
 compare_manager = ComparisonManager(models_manager)
+shootout_manager = ShootoutManager(models_manager)
 FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
 
 
@@ -111,7 +114,7 @@ async def api_open_folder(body: OpenFolderRequest):
     else:
         raise HTTPException(status_code=400, detail="target must be 'models' or 'outputs'")
 
-    if not str(target_dir).startswith(str(allowed_root)) or not target_dir.is_dir():
+    if not target_dir.is_relative_to(allowed_root) or not target_dir.is_dir():
         raise HTTPException(status_code=404, detail="Folder not found")
 
     if sys.platform == "win32" and hasattr(os, "startfile"):
@@ -153,6 +156,24 @@ async def api_get_job(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def api_cancel_job(job_id: str):
+    try:
+        return await manager.cancel_job(job_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/jobs/{job_id}")
+async def api_delete_job(job_id: str):
+    if Path(job_id).name != job_id:
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    try:
+        return await manager.delete_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.websocket("/ws/jobs/{job_id}")
@@ -216,6 +237,152 @@ async def api_job_file(
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     file_path = manager.get_job_dir(job_id) / filename
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    ext = file_path.suffix.lower()
+    media_type = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".mp4": "video/mp4",
+    }.get(ext) or mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+
+    headers = {}
+    if download == 1:
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+
+    return FileResponse(
+        path=str(file_path),
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+@app.get("/api/shootouts")
+async def api_shootouts():
+    return shootout_manager.list_shootouts()
+
+
+@app.post("/api/shootouts")
+async def api_create_shootout(
+    models_json: str = Form(...),
+    clip_seconds: int = Form(30),
+    file: UploadFile | None = File(None),
+    source_job_id: str | None = Form(None),
+):
+    try:
+        models = json.loads(models_json)
+        if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+            raise ValueError("models_json must be a JSON array of model filenames")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    content = await file.read() if file is not None else None
+    filename = file.filename if file is not None else None
+    if not content and not source_job_id:
+        raise HTTPException(
+            status_code=400, detail="Either file or source_job_id is required"
+        )
+    try:
+        return await shootout_manager.create_shootout(
+            models=models,
+            clip_seconds=clip_seconds,
+            filename=filename,
+            content=content,
+            source_job_id=source_job_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/shootouts/{shootout_id}")
+async def api_get_shootout(shootout_id: str):
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        raise HTTPException(status_code=404, detail="Shootout not found")
+    return shootout
+
+
+@app.websocket("/ws/shootouts/{shootout_id}")
+async def ws_shootout_progress(websocket: WebSocket, shootout_id: str):
+    await websocket.accept()
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        await websocket.send_json({"error": "Shootout not found", "id": shootout_id})
+        await websocket.close(code=1008)
+        return
+
+    queue = shootout_manager.subscribe(shootout_id)
+    try:
+        await websocket.send_json(shootout)
+        if shootout.get("status") in ("done", "error"):
+            return
+        while True:
+            update = await queue.get()
+            await websocket.send_json(update)
+            if update.get("status") in ("done", "error"):
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        shootout_manager.unsubscribe(shootout_id, queue)
+
+
+@app.get("/api/shootouts/{shootout_id}/waveform/{slot}/{stem}")
+async def api_shootout_waveform(shootout_id: str, slot: str, stem: str):
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        raise HTTPException(status_code=404, detail="Shootout not found")
+    if not re.fullmatch(r"[a-z0-9_]+", stem):
+        raise HTTPException(status_code=400, detail="Invalid stem name")
+    try:
+        slot_dir = shootout_manager.get_slot_dir(shootout_id, slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if slot == "original":
+        candidates = ["original.wav"]
+        cache_stem = "original"
+    elif stem == "instrumental":
+        candidates = ["music_instrumental.wav", "instrumental.wav"]
+        cache_stem = stem
+    else:
+        candidates = [f"{stem}.wav"]
+        cache_stem = stem
+
+    audio_path = next(
+        (slot_dir / name for name in candidates if (slot_dir / name).is_file()),
+        None,
+    )
+    if not audio_path:
+        raise HTTPException(
+            status_code=404, detail=f"Audio for {slot}/{stem} not found"
+        )
+
+    peaks = await asyncio.to_thread(
+        get_or_compute_waveform, cache_stem, audio_path, slot_dir, 200
+    )
+    return {"peaks": peaks}
+
+
+@app.get("/api/shootouts/{shootout_id}/file/{slot}/{filename}")
+async def api_shootout_file(
+    shootout_id: str,
+    slot: str,
+    filename: str,
+    download: int = Query(0),
+):
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        raise HTTPException(status_code=404, detail="Shootout not found")
+    if Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    try:
+        slot_dir = shootout_manager.get_slot_dir(shootout_id, slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    file_path = slot_dir / filename
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -382,6 +549,152 @@ async def api_comparison_file(
     )
 
 
+@app.get("/api/shootouts")
+async def api_shootouts():
+    return shootout_manager.list_shootouts()
+
+
+@app.post("/api/shootouts")
+async def api_create_shootout(
+    models_json: str = Form(...),
+    clip_seconds: int = Form(30),
+    file: UploadFile | None = File(None),
+    source_job_id: str | None = Form(None),
+):
+    try:
+        models = json.loads(models_json)
+        if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+            raise ValueError("models_json must be a JSON array of model filenames")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    content = await file.read() if file is not None else None
+    filename = file.filename if file is not None else None
+    if not content and not source_job_id:
+        raise HTTPException(
+            status_code=400, detail="Either file or source_job_id is required"
+        )
+    try:
+        return await shootout_manager.create_shootout(
+            models=models,
+            clip_seconds=clip_seconds,
+            filename=filename,
+            content=content,
+            source_job_id=source_job_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/shootouts/{shootout_id}")
+async def api_get_shootout(shootout_id: str):
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        raise HTTPException(status_code=404, detail="Shootout not found")
+    return shootout
+
+
+@app.websocket("/ws/shootouts/{shootout_id}")
+async def ws_shootout_progress(websocket: WebSocket, shootout_id: str):
+    await websocket.accept()
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        await websocket.send_json({"error": "Shootout not found", "id": shootout_id})
+        await websocket.close(code=1008)
+        return
+
+    queue = shootout_manager.subscribe(shootout_id)
+    try:
+        await websocket.send_json(shootout)
+        if shootout.get("status") in ("done", "error"):
+            return
+        while True:
+            update = await queue.get()
+            await websocket.send_json(update)
+            if update.get("status") in ("done", "error"):
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        shootout_manager.unsubscribe(shootout_id, queue)
+
+
+@app.get("/api/shootouts/{shootout_id}/waveform/{slot}/{stem}")
+async def api_shootout_waveform(shootout_id: str, slot: str, stem: str):
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        raise HTTPException(status_code=404, detail="Shootout not found")
+    if not re.fullmatch(r"[a-z0-9_]+", stem):
+        raise HTTPException(status_code=400, detail="Invalid stem name")
+    try:
+        slot_dir = shootout_manager.get_slot_dir(shootout_id, slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if slot == "original":
+        candidates = ["original.wav"]
+        cache_stem = "original"
+    elif stem == "instrumental":
+        candidates = ["music_instrumental.wav", "instrumental.wav"]
+        cache_stem = stem
+    else:
+        candidates = [f"{stem}.wav"]
+        cache_stem = stem
+
+    audio_path = next(
+        (slot_dir / name for name in candidates if (slot_dir / name).is_file()),
+        None,
+    )
+    if not audio_path:
+        raise HTTPException(
+            status_code=404, detail=f"Audio for {slot}/{stem} not found"
+        )
+
+    peaks = await asyncio.to_thread(
+        get_or_compute_waveform, cache_stem, audio_path, slot_dir, 200
+    )
+    return {"peaks": peaks}
+
+
+@app.get("/api/shootouts/{shootout_id}/file/{slot}/{filename}")
+async def api_shootout_file(
+    shootout_id: str,
+    slot: str,
+    filename: str,
+    download: int = Query(0),
+):
+    shootout = shootout_manager.get_shootout(shootout_id)
+    if not shootout:
+        raise HTTPException(status_code=404, detail="Shootout not found")
+    if Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    try:
+        slot_dir = shootout_manager.get_slot_dir(shootout_id, slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    file_path = slot_dir / filename
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    ext = file_path.suffix.lower()
+    media_type = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".mp4": "video/mp4",
+    }.get(ext) or mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+
+    headers = {}
+    if download == 1:
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+
+    return FileResponse(
+        path=str(file_path),
+        media_type=media_type,
+        headers=headers,
+    )
+
+
 @app.get("/{full_path:path}")
 async def serve_frontend(full_path: str):
     if full_path.startswith("api/") or full_path == "api":
@@ -392,7 +705,7 @@ async def serve_frontend(full_path: str):
     dist_root = FRONTEND_DIST.resolve()
     rel = full_path.lstrip("/")
     target = (dist_root / rel).resolve() if rel else (dist_root / "index.html")
-    if not str(target).startswith(str(dist_root)) or not target.is_file():
+    if not target.is_relative_to(dist_root) or not target.is_file():
         target = dist_root / "index.html"
     if not target.is_file():
         raise HTTPException(status_code=404, detail="index.html not found")

@@ -168,3 +168,32 @@ export interface ComparisonItem {
   diff_files?: Record<string, string> | string[] | null;
   error?: string | null;
 }
+
+export type ShootoutStatus = 'queued' | 'extracting' | 'running' | 'done' | 'error';
+
+export interface ShootoutEntry {
+  slot: string;
+  model: string;
+  model_info?: ModelInfo | null;
+  status: 'queued' | 'running' | 'done' | 'error';
+  inference_sec: number | null;
+  stems: string[];
+  metrics?: {
+    correlation?: number;
+    stems?: Record<string, StemAudioMetrics>;
+  } | null;
+  error?: string | null;
+}
+
+export interface ShootoutItem {
+  id: string;
+  title: string;
+  status: ShootoutStatus;
+  progress: number;
+  stage_label: string;
+  clip_seconds: number;
+  duration: number;
+  entries: ShootoutEntry[];
+  error?: string | null;
+  created_at?: number;
+}

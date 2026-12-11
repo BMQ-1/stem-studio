@@ -30,7 +30,6 @@ interface ModelLibraryProps {
   onOpenModelsFolder: () => void;
 }
 
-const ARCH_TABS = ['All', 'MDXC', 'MDX', 'Demucs', 'VR'] as const;
 const STEM_CHIPS = [
   'Vocals',
   'Instrumental',
@@ -64,6 +63,11 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const reduceMotion = useReducedMotion();
+
+  const archTabs = useMemo(() => {
+    const unique = Array.from(new Set(models.map((m) => m.arch).filter(Boolean)));
+    return ['All', ...unique];
+  }, [models]);
 
   // Ctrl+K / Cmd+K focuses model search
   useEffect(() => {
@@ -166,7 +170,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search 169 models by name, checkpoint, or stem…"
+              placeholder={`Search ${models.length} models by name, checkpoint, or stem…`}
               className="w-full pl-9 pr-16 py-2 rounded-lg bg-[#09090B] border border-white/[0.08] focus:border-sky-400/50 focus:outline-none text-xs text-zinc-100 placeholder:text-zinc-500"
             />
             {query ? (
@@ -201,7 +205,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
         {/* Architecture Tabs + Stem Filter Chips */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
           <div className="relative inline-flex items-center p-0.5 rounded-lg bg-[#09090B] border border-white/[0.08] overflow-x-auto max-w-full">
-            {ARCH_TABS.map((arch) => {
+            {archTabs.map((arch) => {
               const active = archFilter === arch;
               return (
                 <button

@@ -5,6 +5,7 @@ import type {
   ModelDownloadEvent,
   ModelsCatalogResponse,
   Preset,
+  ShootoutItem,
 } from './types';
 
 export async function fetchHealth(): Promise<HealthInfo> {
@@ -29,6 +30,20 @@ export async function fetchJob(id: string): Promise<Job> {
   const res = await fetch(`/api/jobs/${encodeURIComponent(id)}`);
   if (!res.ok) throw new Error(`Job ${id} failed (${res.status})`);
   return res.json();
+}
+
+export async function cancelJob(id: string): Promise<void> {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+  });
+  if (!res.ok) throw new Error(`Cancel job ${id} failed (${res.status})`);
+}
+
+export async function deleteJob(id: string): Promise<void> {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(`Delete job ${id} failed (${res.status})`);
 }
 
 export async function createJob(
@@ -251,6 +266,89 @@ export function connectComparisonWs(
 ): () => void {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = `${proto}//${window.location.host}/ws/comparisons/${encodeURIComponent(id)}`;
+  const ws = new WebSocket(url);
+
+  ws.onmessage = (evt) => {
+    try {
+      const payload = JSON.parse(evt.data);
+      onUpdate(payload);
+    } catch {
+      // Ignore malformed frames
+    }
+  };
+
+  return () => {
+    if (
+      ws.readyState === WebSocket.OPEN ||
+      ws.readyState === WebSocket.CONNECTING
+    ) {
+      ws.close();
+    }
+  };
+}
+
+export async function fetchShootouts(): Promise<ShootoutItem[]> {
+  const res = await fetch('/api/shootouts');
+  if (!res.ok) throw new Error(`Shootouts failed (${res.status})`);
+  return res.json();
+}
+
+export async function createShootout(params: {
+  models: string[];
+  clip_seconds: number;
+  file?: File | null;
+  source_job_id?: string | null;
+}): Promise<{ id: string; status: string }> {
+  const form = new FormData();
+  form.append('models_json', JSON.stringify(params.models));
+  form.append('clip_seconds', String(params.clip_seconds));
+  if (params.file) {
+    form.append('file', params.file);
+  }
+  if (params.source_job_id) {
+    form.append('source_job_id', params.source_job_id);
+  }
+
+  const res = await fetch('/api/shootouts', {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(text || `Shootout start failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchShootoutWaveform(
+  id: string,
+  slot: string,
+  stem: string
+): Promise<number[]> {
+  const res = await fetch(
+    `/api/shootouts/${encodeURIComponent(id)}/waveform/${encodeURIComponent(slot)}/${encodeURIComponent(stem)}`
+  );
+  if (!res.ok) throw new Error(`Waveform ${slot}/${stem} failed (${res.status})`);
+  const data = (await res.json()) as { peaks: number[] };
+  return data.peaks;
+}
+
+export function getShootoutFileUrl(
+  id: string,
+  slot: string,
+  filename: string,
+  download = false
+): string {
+  const base = `/api/shootouts/${encodeURIComponent(id)}/file/${encodeURIComponent(slot)}/${encodeURIComponent(filename)}`;
+  return download ? `${base}?download=1` : base;
+}
+
+export function connectShootoutWs(
+  id: string,
+  onUpdate: (shootout: Partial<ShootoutItem> & { id?: string }) => void
+): () => void {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${proto}//${window.location.host}/ws/shootouts/${encodeURIComponent(id)}`;
   const ws = new WebSocket(url);
 
   ws.onmessage = (evt) => {

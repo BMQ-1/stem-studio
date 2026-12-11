@@ -11,9 +11,11 @@ import {
   Volume2,
 } from 'lucide-react';
 import {
+  cancelJob,
   connectJobWs,
   connectModelsWs,
   createJob,
+  deleteJob,
   deleteModel,
   downloadModel,
   fetchComparisons,
@@ -153,6 +155,16 @@ export function App() {
           setModelDir(m.model_dir);
           setDownloadedCount(m.downloaded_count);
           setTotalSizeBytes(m.total_size_bytes);
+          if (m.models.length > 0) {
+            setCompareModelA((prev) =>
+              m.models.some((x) => x.filename === prev) ? prev : m.models[0].filename
+            );
+            setCompareModelB((prev) =>
+              m.models.some((x) => x.filename === prev)
+                ? prev
+                : (m.models[1] ?? m.models[0]).filename
+            );
+          }
         }
         setComparisons(comps);
       } finally {
@@ -286,6 +298,52 @@ export function App() {
     };
   }, [activeJob, isStressSynthetic, waveforms]);
 
+  const handleCancelJob = useCallback(
+    async (jobId: string) => {
+      try {
+        await cancelJob(jobId);
+        setJobs((prev) =>
+          prev.map((j) =>
+            j.id === jobId
+              ? { ...j, status: 'error', stage_label: 'Cancelled by user' }
+              : j,
+          ),
+        );
+        pushToast('Separation stopped', 'The job was cancelled.', 'info');
+      } catch (err) {
+        pushToast(
+          'Could not stop job',
+          err instanceof Error ? err.message : 'Request failed',
+          'error',
+        );
+      }
+    },
+    [pushToast],
+  );
+
+  const handleDeleteJob = useCallback(
+    async (jobId: string) => {
+      try {
+        await deleteJob(jobId);
+        setJobs((prev) => {
+          const remaining = prev.filter((j) => j.id !== jobId);
+          setSelectedJobId((cur) =>
+            cur === jobId ? (remaining[0]?.id ?? null) : cur,
+          );
+          return remaining;
+        });
+        pushToast('Project deleted', 'Removed from workspace.', 'info');
+      } catch (err) {
+        pushToast(
+          'Delete failed',
+          err instanceof Error ? err.message : 'Request failed',
+          'error',
+        );
+      }
+    },
+    [pushToast],
+  );
+
   // Subscribe to WebSocket for any active processing job
   const activeProcessingJob = useMemo(
     () =>
@@ -315,7 +373,7 @@ export function App() {
       } else if (update.status === 'error') {
         pushToast(
           'Separation failed',
-          update.error || 'Engine reported an error',
+          update.error || update.stage_label || 'Engine reported an error',
           'error'
         );
       }
@@ -525,6 +583,19 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [engine, activeTab]);
 
+  // Prevent WebView2 from navigating to dropped files outside drop targets
+  useEffect(() => {
+    const preventFileNav = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('dragover', preventFileNav);
+    window.addEventListener('drop', preventFileNav);
+    return () => {
+      window.removeEventListener('dragover', preventFileNav);
+      window.removeEventListener('drop', preventFileNav);
+    };
+  }, []);
+
   const activePeaks = activeJob ? waveforms[activeJob.id] : undefined;
 
   return (
@@ -545,6 +616,7 @@ export function App() {
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
           <CompareView
             models={visibleModels}
+            jobs={visibleJobs}
             modelAFilename={compareModelA}
             modelBFilename={compareModelB}
             onChangeModelA={setCompareModelA}
@@ -614,6 +686,7 @@ export function App() {
           loadingInitial={loadingInitial}
           stressMode={stressMode}
           presets={presets}
+          modelsCount={models.length}
           selectedPreset={selectedPreset}
           onSelectPreset={setSelectedPreset}
           customModel={customModel}
@@ -624,6 +697,8 @@ export function App() {
           isUploading={isUploading}
           activeProcessingJob={activeProcessingJob}
           onUploadFile={handleUploadFile}
+          onCancelJob={handleCancelJob}
+          onDeleteJob={handleDeleteJob}
         />
 
         {/* Right Column: Active Console Stage */}
@@ -703,6 +778,18 @@ export function App() {
                     </div>
                   )}
                 </div>
+
+                {activeJob.status === 'error' && (
+                  <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-rose-200">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-rose-300">Separation failed</div>
+                      <div className="text-rose-200/90 break-words mt-0.5">
+                        {activeJob.error || activeJob.stage_label || 'Separation failed.'}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Transport + A-B Segmented Control + Master Meter */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-white/[0.06]">

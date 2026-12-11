@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderOpen, Layers } from 'lucide-react';
+import { FolderOpen, Layers, Square, Trash2 } from 'lucide-react';
 import type { Job, ModelInfo, Preset, StressMode } from '../types';
 import { formatTimecode } from '../utils/format';
 import { UploadPanel } from './UploadPanel';
@@ -11,6 +11,7 @@ interface ProjectSidebarProps {
   loadingInitial: boolean;
   stressMode: StressMode;
   presets: Preset[];
+  modelsCount: number;
   selectedPreset: string;
   onSelectPreset: (id: string) => void;
   customModel: ModelInfo | null;
@@ -21,6 +22,8 @@ interface ProjectSidebarProps {
   isUploading: boolean;
   activeProcessingJob: Job | null;
   onUploadFile: (file: File) => void;
+  onCancelJob: (id: string) => void;
+  onDeleteJob: (id: string) => void;
 }
 
 export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
@@ -30,6 +33,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   loadingInitial,
   stressMode,
   presets,
+  modelsCount,
   selectedPreset,
   onSelectPreset,
   customModel,
@@ -40,6 +44,8 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   isUploading,
   activeProcessingJob,
   onUploadFile,
+  onCancelJob,
+  onDeleteJob,
 }) => {
   return (
     <aside className="lg:col-span-4 space-y-5 min-w-0">
@@ -82,13 +88,13 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
           <div className="divide-y divide-white/[0.05] max-h-[340px] overflow-y-auto">
             {jobs.map((job) => {
               const selected = job.id === selectedJobId;
+              const isRunning = job.status !== 'done' && job.status !== 'error';
               return (
-                <button
+                <div
                   key={job.id}
-                  type="button"
                   onClick={() => onSelectJob(job.id)}
                   title={job.title}
-                  className={`w-full text-left px-4 py-3 flex items-start justify-between gap-3 transition-colors duration-150 ${
+                  className={`group w-full text-left px-4 py-3 flex items-start justify-between gap-3 cursor-pointer transition-colors duration-150 ${
                     selected ? 'bg-white/[0.06]' : 'hover:bg-white/[0.03]'
                   }`}
                 >
@@ -103,7 +109,11 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                     <div className="flex items-center gap-2 mt-1 text-[11px] text-zinc-500 tabular-nums">
                       <span>{formatTimecode(job.duration, false)}</span>
                       <span>·</span>
-                      <span className="truncate">{job.preset}</span>
+                      <span className="truncate">
+                        {job.status === 'error'
+                          ? job.stage_label || 'Stopped'
+                          : job.preset}
+                      </span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
@@ -111,6 +121,33 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                       <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
                         MP4
                       </span>
+                    )}
+                    {isRunning ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCancelJob(job.id);
+                        }}
+                        title="Stop separation"
+                        className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 transition-colors"
+                      >
+                        <Square className="w-2.5 h-2.5 fill-current" />
+                      </button>
+                    ) : (
+                      job.id !== 'demo-mowgli' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteJob(job.id);
+                          }}
+                          title="Delete project"
+                          className="p-1 rounded opacity-60 group-hover:opacity-100 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 transition-all"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )
                     )}
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
@@ -122,7 +159,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                       }`}
                     />
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -132,6 +169,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
       {/* New Separation Upload & Preset */}
       <UploadPanel
         presets={presets}
+        modelsCount={modelsCount}
         selectedPreset={selectedPreset}
         onSelectPreset={onSelectPreset}
         customModel={customModel}
@@ -142,6 +180,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
         isUploading={isUploading}
         activeProcessingJob={activeProcessingJob}
         onUploadFile={onUploadFile}
+        onCancelJob={onCancelJob}
       />
     </aside>
   );

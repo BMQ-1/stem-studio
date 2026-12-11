@@ -1,6 +1,8 @@
 import asyncio
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -184,22 +186,27 @@ class ModelsManager:
     async def _download_task(self, filename: str) -> None:
         model = self._by_filename[filename]
         try:
+            sibling = Path(sys.executable).with_name(
+                "audio-separator.exe" if sys.platform == "win32" else "audio-separator"
+            )
+            exe = str(sibling) if sibling.is_file() else (shutil.which("audio-separator") or "audio-separator")
             cmd = [
-                "audio-separator",
+                exe,
                 "--download_model_only",
                 "--model_filename",
                 filename,
                 "--model_file_dir",
                 str(self.model_dir),
             ]
-            proc = await asyncio.to_thread(
-                subprocess.run,
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
+            run_kwargs: dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+            }
+            if sys.platform == "win32":
+                run_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            proc = await asyncio.to_thread(subprocess.run, cmd, **run_kwargs)
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "Download failed").strip()[-400:]
                 raise RuntimeError(err)
@@ -236,7 +243,7 @@ class ModelsManager:
         for f in model["download_files"]:
             local_name = _local_filename(f)
             target = (model_root / local_name).resolve()
-            if str(target).startswith(str(model_root)) and target.is_file():
+            if target.is_relative_to(model_root) and target.is_file():
                 target.unlink()
 
         self._downloads.pop(filename, None)

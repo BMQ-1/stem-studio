@@ -14,14 +14,23 @@ frontend/.vite/
 # Generated runtime jobs, comparisons & media outputs
 jobs/
 comparisons/
+shootouts/
+native/bin/
+native/models/
+native/bsroformer-src/
+src-tauri/target/
 *.wav
 *.mp3
 *.mp4
 *.mkv
 *.flac
 
-# Machine-specific Windows shortcut & macOS app bundle
+# Machine-specific Windows shortcut, executable & macOS app bundle
 *.lnk
+*.exe
+*.dll
+*.spec
+packaging/build_win/
 Stem Studio.app/
 
 # OS / Editor

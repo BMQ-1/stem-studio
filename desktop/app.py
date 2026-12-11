@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -85,6 +86,8 @@ def _allowed_roots() -> list[Path]:
     roots = [
         ROOT_DIR.resolve(),
         Path(os.path.abspath("/tmp/audio-separator-models")).resolve(),
+        (Path(tempfile.gettempdir()) / "audio-separator-models").resolve(),
+        (Path.home() / ".cache" / "audio-separator").resolve(),
     ]
     env_model_dir = os.environ.get("AUDIO_SEPARATOR_MODEL_DIR")
     if env_model_dir:
@@ -135,8 +138,12 @@ def _apply_windows_chrome(window: webview.Window) -> None:
     if ICON_PATH.exists():
         try:
             user32 = ctypes.windll.user32
-            hicon_big = user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
-            hicon_small = user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+            big_w = user32.GetSystemMetrics(11) or 48
+            big_h = user32.GetSystemMetrics(12) or 48
+            small_w = user32.GetSystemMetrics(49) or 16
+            small_h = user32.GetSystemMetrics(50) or 16
+            hicon_big = user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, big_w, big_h, LR_LOADFROMFILE)
+            hicon_small = user32.LoadImageW(None, str(ICON_PATH), IMAGE_ICON, small_w, small_h, LR_LOADFROMFILE)
             if hicon_big:
                 user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
             if hicon_small:
@@ -196,6 +203,14 @@ class JsApi:
 
 
 def main() -> int:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "io.github.bmq1.stemstudio"
+            )
+        except Exception:
+            pass
+
     _start_embedded_backend()
     if not _wait_for_backend(timeout_seconds=20.0):
         sys.stderr.write(f"Stem Studio backend failed to respond at {HEALTH_URL}\n")

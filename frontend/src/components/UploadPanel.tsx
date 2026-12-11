@@ -1,10 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, useMotionValue, useReducedMotion, useSpring } from 'motion/react';
-import { Cpu, Film, Loader2, Sparkles, Upload, X } from 'lucide-react';
+import { Check, Cpu, Film, Loader2, Sparkles, Square, Upload, X } from 'lucide-react';
 import type { Job, ModelInfo, Preset } from '../types';
 
 interface UploadPanelProps {
   presets: Preset[];
+  modelsCount: number;
   selectedPreset: string;
   onSelectPreset: (id: string) => void;
   customModel: ModelInfo | null;
@@ -15,10 +16,12 @@ interface UploadPanelProps {
   isUploading: boolean;
   activeProcessingJob: Job | null;
   onUploadFile: (file: File) => void;
+  onCancelJob: (id: string) => void;
 }
 
 export const UploadPanel: React.FC<UploadPanelProps> = ({
   presets,
+  modelsCount,
   selectedPreset,
   onSelectPreset,
   customModel,
@@ -29,10 +32,40 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   isUploading,
   activeProcessingJob,
   onUploadFile,
+  onCancelJob,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const reduceMotion = useReducedMotion();
+
+  const isProcessing =
+    Boolean(activeProcessingJob) &&
+    activeProcessingJob?.status !== 'done' &&
+    activeProcessingJob?.status !== 'error';
+
+  useEffect(() => {
+    if (!isProcessing) {
+      setElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - start) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [isProcessing, activeProcessingJob?.id]);
+
+  const pipelineStages = [
+    { key: 'extracting', label: 'Extract' },
+    { key: 'separating', label: 'Separate' },
+    { key: 'blending', label: 'Polish' },
+    { key: 'exporting', label: 'Export' },
+  ] as const;
+
+  const activeStageIdx = pipelineStages.findIndex(
+    (s) => s.key === activeProcessingJob?.status,
+  );
 
   // Magnetic subtle pointer-following highlight
   const pointerX = useMotionValue(0);
@@ -49,7 +82,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    e.stopPropagation();
     setIsDragOver(false);
+    if (isUploading) return;
     const file = e.dataTransfer.files?.[0];
     if (file) onUploadFile(file);
   };
@@ -175,7 +210,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
               onClick={onBrowseLibrary}
               className="text-[11px] font-medium text-sky-400 hover:text-sky-300 shrink-0"
             >
-              Browse 169 models →
+              {modelsCount > 0 ? `Browse ${modelsCount} models →` : 'Browse model library →'}
             </button>
           </div>
         </div>
@@ -186,9 +221,14 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         onPointerMove={handlePointerMove}
         onDragOver={(e) => {
           e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
           setIsDragOver(true);
         }}
-        onDragLeave={() => setIsDragOver(false)}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDragOver(false);
+          }
+        }}
         onDrop={handleDrop}
         onClick={() => !isUploading && inputRef.current?.click()}
         animate={{
@@ -239,12 +279,37 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         </div>
       </motion.div>
 
-      {/* Live WebSocket Progress Stage Card */}
+      {/* Live WebSocket Pipeline Visualizer */}
       {activeProcessingJob && activeProcessingJob.status !== 'done' && (
-        <div className="rounded-lg bg-[#09090B] border border-white/[0.08] p-3 space-y-2">
+        <div className="rounded-xl bg-[#09090B] border border-white/[0.1] p-3.5 space-y-3 shadow-[0_8px_24px_rgba(0,0,0,0.4)]">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+            <div className="flex items-center gap-2.5 min-w-0">
+              {/* Studio mini spectrum bars */}
+              <div className="flex items-end gap-[2px] h-4 shrink-0" aria-hidden="true">
+                {[0.55, 0.9, 0.45, 1.0, 0.7].map((h, idx) => (
+                  <motion.span
+                    key={idx}
+                    className="w-[2.5px] rounded-full bg-sky-400"
+                    animate={
+                      isProcessing && !reduceMotion
+                        ? {
+                            height: [
+                              `${h * 45}%`,
+                              `${Math.max(25, (1 - h) * 100)}%`,
+                              `${h * 95}%`,
+                            ],
+                          }
+                        : { height: '40%' }
+                    }
+                    transition={{
+                      duration: 0.7 + idx * 0.12,
+                      repeat: Infinity,
+                      repeatType: 'reverse',
+                      ease: 'easeInOut',
+                    }}
+                  />
+                ))}
+              </div>
               <span
                 dir="auto"
                 className="text-xs font-medium text-zinc-100 truncate"
@@ -252,22 +317,70 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 {activeProcessingJob.title}
               </span>
             </div>
-            <span className="text-xs font-semibold text-sky-400 tabular-nums shrink-0">
-              {Math.round(activeProcessingJob.progress)}%
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {isProcessing && (
+                <span className="text-[11px] font-mono text-zinc-400 tabular-nums">
+                  {String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:
+                  {String(elapsedSec % 60).padStart(2, '0')}
+                </span>
+              )}
+              <span className="text-xs font-semibold text-sky-400 tabular-nums">
+                {Math.round(activeProcessingJob.progress)}%
+              </span>
+              {isProcessing && (
+                <button
+                  type="button"
+                  onClick={() => onCancelJob(activeProcessingJob.id)}
+                  title="Stop separation"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-[10px] font-semibold text-rose-300 transition-colors"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>Stop</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
             <div
-              className="h-full rounded-full bg-sky-400 transition-[width] duration-200 ease-out"
+              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-amber-400 transition-[width] duration-300 ease-out"
               style={{
-                width: `${Math.max(2, Math.min(100, activeProcessingJob.progress))}%`,
+                width: `${Math.max(3, Math.min(100, activeProcessingJob.progress))}%`,
               }}
             />
           </div>
 
+          {/* 4-Stage Pipeline Stepper */}
+          <div className="grid grid-cols-4 gap-1.5">
+            {pipelineStages.map((st, idx) => {
+              const isDone = activeStageIdx > idx;
+              const isCurrent = activeStageIdx === idx;
+              return (
+                <div
+                  key={st.key}
+                  className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-medium transition-colors ${
+                    isCurrent
+                      ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                      : isDone
+                        ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                        : 'bg-white/[0.02] border-white/[0.06] text-zinc-500'
+                  }`}
+                >
+                  {isDone ? (
+                    <Check className="w-2.5 h-2.5 shrink-0" />
+                  ) : isCurrent ? (
+                    <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                  ) : (
+                    <span className="w-1.5 h-1.5 rounded-full bg-zinc-600 shrink-0" />
+                  )}
+                  <span className="truncate">{st.label}</span>
+                </div>
+              );
+            })}
+          </div>
+
           <div className="flex items-center justify-between text-[11px] text-zinc-400">
-            <span className="capitalize truncate">
+            <span className="truncate">
               {activeProcessingJob.stage_label || activeProcessingJob.status}
             </span>
             <span className="uppercase tracking-wider text-[10px] text-zinc-500 shrink-0">
